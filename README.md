@@ -57,31 +57,43 @@ Master both the theoretical concepts and practical implementation skills needed 
 
 ### What are Large Language Models?
 
-Large Language Models (LLMs) are neural networks trained on vast amounts of text data to understand and generate human-like text. Key characteristics:
+Large Language Models (LLMs) are deep neural networks, typically based on the Transformer architecture, that are trained on massive text corpora using self-supervised learning objectives. They learn statistical patterns, relationships, and structure in language to predict, understand, and generate human-like text.
 
-- **Scale**: Billions to trillions of parameters
-- **Pre-training**: Trained on massive text corpora
-- **Transfer Learning**: Can be adapted to specific tasks
-- **Few-shot Learning**: Can learn from minimal examples
+**Key Characteristics**:
+
+- **Scale**: Modern LLMs contain billions to hundreds of billions of parameters (learned weights). Scale enables emergent capabilities not present in smaller models.
+- **Pre-training**: Models undergo unsupervised training on diverse internet-scale datasets (books, web pages, code, etc.), learning broad language understanding.
+- **Transfer Learning**: Pre-trained models can be adapted to downstream tasks through fine-tuning, few-shot prompting, or instruction-following without retraining from scratch.
+- **In-Context Learning**: LLMs can learn new tasks from examples or instructions provided directly in the prompt, without parameter updates.
+- **Emergent Abilities**: Certain capabilities (reasoning, arithmetic, code generation) emerge only at sufficient scale and aren't explicitly programmed.
 
 ### Popular LLM Families
 
-| Model Family | Provider | Key Features |
-|-------------|----------|--------------|
-| GPT-4/GPT-4o | OpenAI | Multimodal, strong reasoning |
-| Claude | Anthropic | Long context, safety-focused |
-| Gemini | Google | Multimodal, integrated with Google ecosystem |
-| Llama | Meta | Open-source, customizable |
-| Mistral | Mistral AI | Efficient, open-source |
+| Model Family | Provider | Key Features | Context Window |
+|-------------|----------|--------------|----------------|
+| GPT-4/GPT-4o/o1 | OpenAI | Multimodal (vision, audio), strong reasoning, extended thinking (o1) | 128K (GPT-4), 128K (o1) |
+| Claude 3.5/4 | Anthropic | Long context (200K), strong coding, safety-focused, constitutional AI | 200K |
+| Gemini 1.5/2.0 | Google | Ultra-long context (1M+), multimodal, integrated with Google ecosystem | 1M-2M |
+| Llama 3/3.1/3.2 | Meta | Open weights, permissive license, strong performance, customizable | 8K-128K |
+| Mistral/Mixtral | Mistral AI | Efficient, open weights, Mixture-of-Experts architecture | 32K-128K |
+| Qwen | Alibaba | Multilingual, strong performance, open weights | 32K-128K |
+| DeepSeek | DeepSeek | Cost-efficient, strong reasoning, open weights | 32K-64K |
 
 ### Key Terminology
 
-- **Token**: Basic unit of text processing (roughly 0.75 words)
-- **Context Window**: Maximum input length the model can process
-- **Temperature**: Controls randomness in generation (0 = deterministic, 1+ = creative)
-- **Top-p/Top-k**: Sampling strategies for token selection
-- **Embeddings**: Vector representations of text
-- **Parameters**: Learned weights in the neural network
+- **Token**: Subword unit of text (not always whole words). English: ~1 token ≈ 0.75 words. Models process tokens, not characters or words.
+- **Context Window**: Maximum number of tokens (input + output) the model can process in one request. Determines how much text the model can "see" at once.
+- **Temperature**: Sampling parameter controlling randomness (0.0 = deterministic/greedy, 1.0 = default diversity, >1.0 = more random/creative).
+- **Top-p (Nucleus Sampling)**: Samples from smallest set of tokens whose cumulative probability ≥ p (e.g., 0.9 = top 90% probability mass).
+- **Top-k**: Limits sampling to k most likely next tokens. Less commonly used than top-p.
+- **Embeddings**: Dense vector representations of text in high-dimensional space. Semantically similar text has similar embeddings.
+- **Parameters**: Trainable weights in the neural network. More parameters generally mean better performance but higher computational cost.
+- **Prompt**: The input text/instructions given to the model to elicit a desired response.
+- **System Prompt**: Initial instructions that set the model's behavior, role, and constraints for the conversation.
+- **Fine-tuning**: Further training a pre-trained model on task-specific data to specialize its behavior.
+- **Inference**: The process of running the model to generate predictions/outputs (as opposed to training).
+- **Latency**: Time from request submission to receiving the complete response (first-token latency vs. total latency).
+- **Throughput**: Number of tokens or requests processed per unit time.
 
 ---
 
@@ -89,258 +101,1317 @@ Large Language Models (LLMs) are neural networks trained on vast amounts of text
 
 ### Transformer Architecture
 
-The foundation of modern LLMs:
+Modern LLMs are built on the **Transformer architecture** (introduced in "Attention Is All You Need", 2017). Most current LLMs use a **decoder-only** architecture (GPT-style) rather than the original encoder-decoder design.
 
+**High-Level Data Flow**:
 ```
-Input Text → Tokenization → Embeddings →
-  → Multi-Head Attention → Feed-Forward Networks →
-  → Layer Normalization → Output Logits → Generated Text
+Input Text → Tokenization → Token Embeddings + Positional Encodings →
+  → [Transformer Blocks] × N layers →
+  → Layer Normalization → Output Projection →
+  → Logits → Sampling → Generated Tokens
 ```
 
 **Key Components**:
-- **Self-Attention**: Allows the model to weigh importance of different words
-- **Positional Encoding**: Captures word order information
-- **Feed-Forward Networks**: Transform representations
-- **Layer Normalization**: Stabilizes training
+
+1. **Tokenization**: Converts text into subword tokens using algorithms like BPE (Byte-Pair Encoding) or SentencePiece.
+
+2. **Embeddings**: Each token is mapped to a learned dense vector representation (e.g., 4096 dimensions for larger models).
+
+3. **Positional Encoding**: Since transformers don't inherently understand order, positional information is added (learned absolute positions or relative position encodings like RoPE/ALiBi).
+
+4. **Multi-Head Self-Attention**:
+   - Allows each token to attend to (focus on) all previous tokens in the sequence
+   - Computes attention scores via Query, Key, Value matrices
+   - Multiple attention "heads" capture different relationship patterns in parallel
+   - **Causal masking** ensures tokens only attend to previous positions (autoregressive generation)
+
+5. **Feed-Forward Networks (FFN)**:
+   - Applied independently to each token position
+   - Typically: Linear → Activation (GELU/SiLU) → Linear
+   - Contains most of the model's parameters
+   - Thought to store factual knowledge
+
+6. **Layer Normalization**:
+   - Normalizes activations for training stability
+   - Modern variants: Pre-norm (before attention/FFN) vs. Post-norm
+
+7. **Residual Connections**:
+   - Skip connections around attention and FFN blocks
+   - Enable gradient flow in deep networks
+
+**Transformer Block** (repeated N times):
+```
+x → LayerNorm → Multi-Head Attention → + x →
+  → LayerNorm → Feed-Forward → + x → next layer
+```
+
+### Decoder-Only vs. Encoder-Decoder
+
+| Architecture | Examples | Use Case |
+|-------------|----------|----------|
+| **Decoder-Only** | GPT, Claude, Llama, Mistral | Autoregressive text generation, chat, completion |
+| **Encoder-Decoder** | T5, BART, Original Transformer | Translation, summarization (less common for LLMs now) |
+| **Encoder-Only** | BERT, RoBERTa | Classification, embeddings (not generative) |
+
+Most modern LLMs use **decoder-only** for simplicity and scalability.
+
+### Training Process
+
+1. **Pre-training** (Unsupervised):
+   - Objective: Next-token prediction (causal language modeling)
+   - Data: Massive unlabeled text corpora (trillions of tokens)
+   - Goal: Learn general language understanding and world knowledge
+   - Duration: Weeks to months on thousands of GPUs/TPUs
+
+2. **Post-Training** (Supervised):
+   - **Instruction Fine-tuning**: Train on instruction-response pairs to follow user requests
+   - **Reinforcement Learning from Human Feedback (RLHF)**: Align model behavior with human preferences
+   - **Techniques**: PPO, DPO (Direct Preference Optimization), Constitutional AI
 
 ### Model Sizes & Trade-offs
 
-| Model Size | Parameters | Use Case | Considerations |
-|-----------|-----------|----------|----------------|
-| Small | 1B-7B | Edge devices, low latency | Limited capabilities |
-| Medium | 7B-30B | Most applications | Good balance |
-| Large | 30B-70B | Complex reasoning | Higher cost/latency |
-| Frontier | 100B+ | Cutting-edge tasks | Expensive, slow |
+| Model Size | Parameters | Examples | Use Cases | Memory (FP16) | Inference Speed |
+|-----------|-----------|----------|-----------|---------------|-----------------|
+| **Tiny** | 100M-1B | Phi-2, TinyLlama | Edge devices, real-time, constrained environments | ~2 GB | Very fast |
+| **Small** | 1B-7B | Llama 3 8B, Mistral 7B, Qwen 7B | General-purpose, cost-efficient, local deployment | ~14 GB | Fast |
+| **Medium** | 7B-30B | Mixtral 8x7B, Qwen 14B | Most production applications, good capability/cost balance | ~30-60 GB | Moderate |
+| **Large** | 30B-70B | Llama 3 70B, DeepSeek 67B | Complex reasoning, research, high-quality outputs | ~140 GB | Slower |
+| **Frontier** | 100B-1T+ | GPT-4, Claude Opus, Gemini Ultra | Cutting-edge research, most demanding tasks | API only | Slowest |
 
-**Trade-offs**:
-- Larger models = better performance but higher cost and latency
-- Smaller models = faster and cheaper but may need more prompt engineering
+**Trade-offs to Consider**:
+
+- **Performance vs. Cost**: Larger models offer better reasoning, nuance, and instruction-following, but cost 10-100× more per token
+- **Latency vs. Quality**: Smaller models respond faster (<100ms) but may require more careful prompting or multiple attempts
+- **Deployment Flexibility**: <7B models can run on consumer GPUs; >30B typically require multi-GPU or cloud APIs
+- **Specialization**: Smaller models can match larger ones on specific tasks with fine-tuning
+- **Context Length**: Larger models often support longer context windows (correlation, not causation)
+- **Quantization**: Models can be compressed (INT8, INT4) with <5% quality loss, reducing memory 2-4×
 
 ---
 
 ## Prompt Engineering
 
+Prompt engineering is the practice of crafting inputs to elicit desired outputs from LLMs. Well-designed prompts can dramatically improve response quality, consistency, and task performance without model fine-tuning.
+
 ### Fundamental Techniques
 
 #### 1. Zero-Shot Prompting
+Direct task specification without examples. Works well for common tasks with capable models.
+
 ```
-Classify the sentiment: "This product is amazing!"
+Classify the sentiment of this review as Positive, Negative, or Neutral:
+"This product is amazing! Best purchase I've made all year."
+
+Answer:
 ```
+
+**When to use**: Simple, well-defined tasks; capable frontier models; no labeled examples available.
 
 #### 2. Few-Shot Prompting
-```
-Classify sentiment (Positive/Negative/Neutral):
+Provide examples demonstrating the desired input-output pattern. Teaches the model the task format and style.
 
-Text: "I love this!"
+```
+Classify the sentiment of product reviews as Positive, Negative, or Neutral.
+
+Review: "I love this! Exceeded all my expectations."
 Sentiment: Positive
 
-Text: "This is terrible."
+Review: "Broke after two days. Complete waste of money."
 Sentiment: Negative
 
-Text: "The product arrived on time."
-Sentiment: ?
+Review: "The product arrived on time and matches the description."
+Sentiment: Neutral
+
+Review: "Best camera I've ever owned. The image quality is stunning."
+Sentiment:
 ```
 
-#### 3. Chain-of-Thought (CoT)
+**When to use**: Smaller models; complex formats; specific style requirements; 3-10 examples usually sufficient.
+
+**Best practices**:
+- Use diverse, representative examples
+- Order matters: place most relevant examples last
+- Balance examples across output classes
+- Keep examples concise to preserve context budget
+
+#### 3. Chain-of-Thought (CoT) Prompting
+Encourages step-by-step reasoning for complex tasks. Dramatically improves performance on math, logic, and multi-step problems.
+
+**Zero-shot CoT** (simplest form):
 ```
 Question: If John has 3 apples and buys 2 more, then gives 1 to Mary,
-how many does he have?
+how many apples does he have left?
 
 Let's think step by step:
-1. John starts with 3 apples
-2. He buys 2 more: 3 + 2 = 5 apples
-3. He gives 1 to Mary: 5 - 1 = 4 apples
-Answer: 4 apples
 ```
 
+**Few-shot CoT** (more reliable):
+```
+Question: A bakery makes 12 dozen cookies. If each dozen has 12 cookies
+and they sell 3/4 of them, how many cookies remain?
+
+Let's solve this step by step:
+1. Calculate total cookies: 12 dozen × 12 = 144 cookies
+2. Calculate cookies sold: 144 × 3/4 = 108 cookies
+3. Calculate remaining: 144 - 108 = 36 cookies
+Answer: 36 cookies
+
+Question: If a train travels 120 miles in 2 hours, how far will it
+travel in 5 hours at the same speed?
+
+Let's solve this step by step:
+```
+
+**When to use**: Math, reasoning, multi-step problems, debugging, analysis.
+
 #### 4. Self-Consistency
-Run multiple reasoning paths and select the most consistent answer.
+Generate multiple reasoning paths (with temperature > 0), then select the most frequently occurring answer. Improves reliability for reasoning tasks.
+
+```python
+# Generate N solutions with CoT
+solutions = []
+for i in range(5):
+    response = llm.generate(prompt, temperature=0.7)
+    solutions.append(extract_answer(response))
+
+# Select majority answer
+final_answer = most_common(solutions)
+```
+
+**When to use**: Critical decisions; complex reasoning; when accuracy > cost.
 
 ### Advanced Prompting Strategies
 
-- **ReAct**: Reasoning + Acting (interleave thinking and actions)
-- **Tree of Thoughts**: Explore multiple reasoning branches
-- **System Prompts**: Set behavior and constraints
-- **Role Prompting**: Assign the model a specific persona
-- **Constrained Generation**: Force specific output formats
+#### ReAct (Reasoning + Acting)
+Interleaves reasoning traces with task-specific actions (API calls, tool use, searches).
+
+```
+Question: What was the GDP of Japan in 2022?
+
+Thought: I need to search for Japan's 2022 GDP data.
+Action: search("Japan GDP 2022")
+Observation: Japan's GDP in 2022 was approximately $4.23 trillion USD.
+
+Thought: I have the answer from the search results.
+Answer: Japan's GDP in 2022 was approximately $4.23 trillion USD.
+```
+
+**Use cases**: Agents, tool use, information retrieval, multi-step tasks.
+
+#### Tree of Thoughts (ToT)
+Explores multiple reasoning branches, evaluates them, and backtracks if needed. More deliberate than linear CoT.
+
+**Use cases**: Complex planning, strategic games, creative problem-solving.
+
+#### System Prompts
+Set global behavior, constraints, and role for the entire conversation. Typically provided separately from user messages.
+
+```
+System: You are a helpful Python programming assistant. Provide concise,
+well-commented code examples. Always include error handling. Never use
+deprecated libraries.
+
+User: How do I read a JSON file?
+```
+
+**Best practices**:
+- Define role and expertise
+- Set tone and style constraints
+- Specify output format requirements
+- List prohibited behaviors
+
+#### Role/Persona Prompting
+Assign a specific expert identity to leverage the model's training on role-specific language patterns.
+
+```
+You are a senior software architect with 15 years of experience in
+distributed systems. Review this API design for scalability issues:
+[API design]
+```
+
+**Effectiveness varies**: Works best when the role has distinctive language patterns in training data (doctor, lawyer, programmer vs. "creative thinker").
+
+#### Constrained Generation
+Force specific output formats using instructions, schemas, or structured prompts.
+
+**JSON output**:
+```
+Extract entities from this text and return ONLY valid JSON with no
+additional commentary:
+
+Text: "Apple Inc. CEO Tim Cook announced the new iPhone in Cupertino."
+
+Format:
+{
+  "persons": ["..."],
+  "organizations": ["..."],
+  "locations": ["..."]
+}
+```
+
+**For guaranteed valid JSON**: Use tools like JSON mode (OpenAI), function calling, or guided generation (via constrained decoding).
 
 ### Prompt Optimization Tips
 
-1. **Be Specific**: Clear instructions yield better results
-2. **Provide Context**: Give relevant background information
-3. **Use Examples**: Show desired input/output format
-4. **Iterate**: Test and refine prompts
-5. **Use Delimiters**: Separate instructions from content (e.g., ```, ---, ###)
-6. **Specify Format**: JSON, XML, markdown, etc.
+1. **Be Specific and Explicit**: Vague instructions lead to inconsistent outputs. Specify exactly what you want.
+   - ❌ "Summarize this article"
+   - ✅ "Summarize this article in 3 bullet points, focusing on main findings"
+
+2. **Provide Sufficient Context**: Give background information relevant to the task.
+   - Include domain-specific knowledge
+   - Clarify ambiguous terms
+   - Specify target audience
+
+3. **Use Clear Structure and Delimiters**: Separate different parts of the prompt.
+   ```
+   ### Instructions
+   Translate the following text to French.
+
+   ### Text to Translate
+   """
+   Hello, how are you?
+   """
+
+   ### Translation
+   ```
+
+4. **Specify Output Format**: Don't assume the model knows your preferred format.
+   - "Return as JSON", "Use markdown bullet points", "Table with 3 columns"
+   - Provide templates or examples
+
+5. **Iterate and Test**: Prompt engineering is empirical.
+   - Test on diverse inputs
+   - Compare outputs across different prompt variations
+   - Use evaluation metrics (consistency, accuracy, format adherence)
+
+6. **Control Length**: Specify desired response length.
+   - "in 2-3 sentences", "approximately 200 words", "detailed explanation"
+
+7. **Use Positive Instructions**: Tell the model what to do, not just what to avoid.
+   - ❌ "Don't be verbose"
+   - ✅ "Be concise. Maximum 2 sentences."
+
+8. **Break Complex Tasks into Steps**: Chain multiple prompts for complex workflows.
+   - Extract → Transform → Generate (better than doing all at once)
+
+9. **Prime with Desired Output**: Start the response for the model.
+   ```
+   Generate a product description:
+
+   Product Name: UltraWidget Pro
+
+   Description: The UltraWidget Pro is
+   ```
+
+10. **Experiment with Temperature and Sampling**:
+    - Creative tasks: temperature 0.7-1.0
+    - Factual/deterministic: temperature 0.0-0.3
+    - Use top-p for more consistent randomness than temperature alone
+
+### Common Pitfalls
+
+- **Prompt injection vulnerabilities**: Separate untrusted user input from instructions
+- **Ambiguity**: Models interpret ambiguous prompts differently across runs
+- **Over-complexity**: Simpler prompts often work better than elaborate ones
+- **Assuming capabilities**: Not all models can follow complex instructions equally well
+- **Ignoring context limits**: Long prompts + long outputs may exceed context window
 
 ---
 
 ## LLM Application Patterns
 
+Understanding common architectural patterns helps you choose the right approach for your use case. Each pattern has distinct trade-offs in complexity, latency, accuracy, and cost.
+
 ### Common Architecture Patterns
 
-#### 1. Simple API Call
+#### 1. Simple API Call (Direct Prompting)
 ```
-User Input → LLM API → Response → User
+User Input → [Optional: Prompt Template] → LLM API → Response → User
 ```
-**Use Cases**: Chatbots, content generation, simple Q&A
+
+**How it works**:
+- User provides input
+- Optional prompt engineering/templating
+- Single synchronous API call to LLM
+- Response returned directly to user
+
+**Use cases**:
+- Chatbots and conversational interfaces
+- Content generation (emails, summaries, creative writing)
+- Simple Q&A without external knowledge requirements
+- Text transformation (translation, rewriting, formatting)
+- Code generation for straightforward tasks
+
+**Pros**: Simple, low latency, easy to implement, minimal infrastructure
+**Cons**: Limited by model's training data, no access to real-time or proprietary information
+
+**Example implementation**:
+```python
+def chat(user_message):
+    prompt = f"You are a helpful assistant.\n\nUser: {user_message}\nAssistant:"
+    response = llm_api.complete(prompt, max_tokens=500, temperature=0.7)
+    return response
+```
 
 #### 2. RAG (Retrieval-Augmented Generation)
 ```
-User Query → Vector Search → Retrieved Context →
-  → LLM (Query + Context) → Response
+User Query → Query Embedding → Vector Search (Top-K) →
+  → Retrieved Documents → Context + Query → LLM → Response
 ```
-**Use Cases**: Knowledge bases, documentation Q&A, customer support
 
-#### 3. Agent Pattern
+**How it works**:
+1. Convert user query to embedding vector
+2. Search vector database for semantically similar documents
+3. Retrieve top-K most relevant chunks
+4. Inject retrieved context into LLM prompt
+5. Generate response grounded in retrieved information
+
+**Use cases**:
+- Enterprise knowledge bases (internal docs, wikis, policies)
+- Customer support (product documentation, FAQs)
+- Research assistants (search papers, summarize findings)
+- Code Q&A (search codebase, explain functions)
+- Legal/compliance document search
+
+**Pros**: Grounds responses in external knowledge, updateable without retraining, reduces hallucinations
+**Cons**: Added latency (retrieval step), depends on retrieval quality, more complex infrastructure
+
+**Key components**:
+- Vector database (Pinecone, Weaviate, Qdrant)
+- Embedding model (OpenAI ada-002, Cohere, sentence-transformers)
+- Document chunking strategy
+- Retrieval and reranking logic
+
+**Example implementation**:
+```python
+def rag_query(user_query):
+    # 1. Embed query
+    query_embedding = embedding_model.encode(user_query)
+
+    # 2. Search vector DB
+    results = vector_db.search(query_embedding, top_k=5)
+    context_chunks = [r.text for r in results]
+
+    # 3. Build prompt with context
+    context = "\n\n".join(context_chunks)
+    prompt = f"""Answer the question using only the context below.
+
+Context:
+{context}
+
+Question: {user_query}
+
+Answer:"""
+
+    # 4. Generate response
+    response = llm_api.complete(prompt, temperature=0.3)
+    return response
 ```
-User Task → Agent (LLM) → Tool Selection →
-  → Tool Execution → Result → Agent → Response
+
+#### 3. Agent Pattern (Tool Use / Function Calling)
 ```
-**Use Cases**: Research assistants, task automation, complex workflows
+User Task → Agent (LLM) → [Reasoning Loop] →
+  → Tool Selection → Tool Execution → Observation →
+  → Agent Re-evaluation → Final Response
+```
+
+**How it works**:
+1. LLM receives task and available tools/functions
+2. LLM reasons about which tool to use
+3. System executes the selected tool with LLM-provided parameters
+4. Tool result returned to LLM as observation
+5. LLM decides: use another tool, or return final answer
+6. Loop continues until task is complete
+
+**Use cases**:
+- Research assistants (web search, calculator, code execution)
+- Data analysis (query databases, generate plots, run computations)
+- Task automation (send emails, create calendar events, file operations)
+- DevOps assistants (execute commands, check logs, deploy services)
+- Personal assistants (check weather, book appointments, lookup information)
+
+**Pros**: Can perform actions, access real-time data, extensible with custom tools
+**Cons**: Higher latency (multiple LLM calls), can fail or loop indefinitely, requires careful tool design
+
+**Common tool types**:
+- Search (web search, database queries)
+- Computation (calculator, code interpreter)
+- External APIs (weather, maps, email)
+- File operations (read, write, list)
+
+**Example implementation** (ReAct pattern):
+```python
+def agent(task, tools, max_iterations=5):
+    context = f"Task: {task}\n\nAvailable tools: {tool_descriptions}\n\n"
+
+    for i in range(max_iterations):
+        # LLM decides next action
+        prompt = context + "What should I do next?\nThought:"
+        response = llm_api.complete(prompt)
+
+        # Parse action from response
+        if "Action:" in response:
+            action, params = parse_action(response)
+            result = execute_tool(action, params)
+            context += f"Observation: {result}\n\n"
+        elif "Answer:" in response:
+            return extract_answer(response)
+
+    return "Task not completed in allowed iterations"
+```
+
+**Frameworks**: LangChain, AutoGPT, OpenAI function calling, Anthropic tool use
 
 #### 4. Multi-Agent Systems
 ```
-User Input → Orchestrator →
-  → [Specialist Agent 1, Specialist Agent 2, ...] →
-  → Aggregator → Final Response
+User Input → Orchestrator/Coordinator Agent →
+  → [Specialist Agent 1, Specialist Agent 2, Agent N] →
+  → Aggregator/Synthesizer → Final Response
 ```
-**Use Cases**: Complex problem-solving, multi-domain tasks
 
-#### 5. Human-in-the-Loop
+**How it works**:
+- **Coordinator** agent receives task and decomposes it
+- Multiple **specialist agents** work on subtasks (potentially in parallel)
+- Each specialist has domain expertise or specific role
+- **Aggregator** combines outputs into coherent final response
+
+**Architectural variations**:
+- **Hierarchical**: Manager agents coordinate worker agents
+- **Collaborative**: Agents communicate peer-to-peer
+- **Competitive**: Multiple agents propose solutions, best is selected
+- **Sequential**: Output of one agent feeds into the next
+
+**Use cases**:
+- Complex research (different agents for search, analysis, synthesis)
+- Code generation with review (writer agent + reviewer agent)
+- Multi-domain problems (legal + financial + technical analysis)
+- Debate/critique systems (multiple perspectives, then synthesis)
+- Content creation workflows (outline → draft → edit → polish)
+
+**Pros**: Specialization improves quality, parallelizable, modular and maintainable
+**Cons**: Very high complexity, expensive (many LLM calls), coordination overhead, debugging difficulty
+
+**Example implementation**:
+```python
+def multi_agent_system(user_query):
+    # Coordinator decides task decomposition
+    coordinator_prompt = f"Break down this task: {user_query}"
+    subtasks = coordinator_llm.generate(coordinator_prompt)
+
+    # Specialist agents work in parallel
+    results = []
+    for subtask in subtasks:
+        specialist = get_specialist_for_task(subtask)
+        result = specialist.execute(subtask)
+        results.append(result)
+
+    # Aggregator synthesizes final answer
+    aggregator_prompt = f"Synthesize these results:\n{results}"
+    final_response = aggregator_llm.generate(aggregator_prompt)
+
+    return final_response
 ```
-LLM Output → Human Review → Approval/Modification →
-  → Final Output
+
+**Frameworks**: AutoGen (Microsoft), CrewAI, LangGraph
+
+#### 5. Human-in-the-Loop (HITL)
 ```
-**Use Cases**: High-stakes decisions, content moderation
+User Request → LLM Draft → Human Review →
+  → [Approve | Modify | Reject] → Final Output
+```
+
+**How it works**:
+- LLM generates initial output
+- Human expert reviews for accuracy, appropriateness, safety
+- Human can approve, edit, or reject
+- Feedback optionally used to improve future outputs
+
+**Use cases**:
+- High-stakes decisions (medical, legal, financial advice)
+- Content moderation (flag harmful content for human review)
+- Creative work (LLM drafts, human refines)
+- Code review (LLM suggests changes, developer approves)
+- Customer support escalation (bot → human handoff)
+
+**Variations**:
+- **Active learning**: Human labels edge cases to improve model
+- **Confidence-based routing**: Only low-confidence outputs go to humans
+- **Collaborative editing**: Human and LLM iterate together
+
+**Pros**: Maintains quality and safety, builds user trust, captures expert knowledge
+**Cons**: Not fully automated, slower, requires human availability, doesn't scale infinitely
+
+**Example implementation**:
+```python
+def hitl_workflow(user_request):
+    # LLM generates draft
+    draft = llm_api.complete(user_request)
+
+    # Calculate confidence score
+    confidence = calculate_confidence(draft)
+
+    if confidence > 0.95:
+        # Auto-approve high confidence
+        return draft
+    else:
+        # Send for human review
+        reviewed = send_to_human_review_queue(draft, user_request)
+
+        # Store feedback for model improvement
+        log_feedback(user_request, draft, reviewed)
+
+        return reviewed
+```
+
+#### 6. Fine-tuned Model Pattern
+```
+User Input → Fine-tuned Model → Response
+```
+
+**When to use**:
+- Consistent specific behavior needed (tone, format, domain)
+- High volume of similar tasks (cost reduction)
+- Reduce prompt length (instructions baked into weights)
+- Proprietary data that shouldn't be in prompts
+
+**Pros**: Lower per-request cost, faster (shorter prompts), consistent behavior
+**Cons**: Requires training data and expertise, less flexible, update overhead
+
+#### 7. Ensemble/Router Pattern
+```
+User Input → Router/Classifier →
+  → [Model A | Model B | Model C] → Response
+```
+
+**How it works**:
+- Router determines which model is best suited for the task
+- Request sent to appropriate specialized model
+- Useful for cost optimization (cheap model for simple, expensive for complex)
+
+**Use cases**:
+- Cost optimization (GPT-3.5 for simple, GPT-4 for complex)
+- Latency optimization (small model for speed, large for quality)
+- Domain specialization (code model vs. chat model)
+
+**Example**:
+```python
+def route_request(user_input):
+    complexity = assess_complexity(user_input)
+
+    if complexity == "simple":
+        return gpt_3_5.complete(user_input)
+    elif complexity == "complex":
+        return gpt_4.complete(user_input)
+```
+
+### Pattern Selection Guide
+
+| Pattern | Latency | Cost | Accuracy | Use Case |
+|---------|---------|------|----------|----------|
+| Simple API | Low | Low | Moderate | General chat, content generation |
+| RAG | Medium | Medium | High (if retrieval good) | Knowledge bases, doc Q&A |
+| Agent | High | High | Variable | Tool use, automation, research |
+| Multi-Agent | Very High | Very High | High (specialized) | Complex multi-step tasks |
+| HITL | Very High | High | Very High | High-stakes, safety-critical |
+| Fine-tuned | Low | Low (at scale) | High (domain-specific) | Specialized, high-volume tasks |
+| Router/Ensemble | Low-Med | Optimized | Balanced | Cost/quality optimization |
 
 ---
 
 ## System Design for LLM Applications
 
+Building production LLM applications requires careful consideration of latency, scalability, reliability, cost, and security. This section covers key architectural decisions and best practices.
+
 ### Key Considerations
 
 #### 1. Latency & Performance
-- **Streaming**: Stream responses token-by-token for better UX
-- **Caching**: Cache common queries and embeddings
-- **Batching**: Process multiple requests together
-- **Model Selection**: Choose appropriate model size
+
+**Target latencies**:
+- **First token latency**: 200-500ms (time until first response token)
+- **Total response time**: 1-5 seconds for typical responses
+- **User perception threshold**: >1s feels slow, streaming helps
+
+**Optimization strategies**:
+
+**a) Response Streaming**
+```python
+# Stream tokens as they're generated
+for chunk in llm_api.stream(prompt):
+    yield chunk.text  # Send immediately to client
+```
+- Improves perceived latency dramatically
+- Users see progress immediately
+- Critical for long responses (>100 tokens)
+
+**b) Prompt Caching (Semantic Caching)**
+```python
+# Cache frequently asked queries
+cache_key = embed_and_hash(user_query)
+if cached_response := redis.get(cache_key):
+    return cached_response
+
+response = llm_api.complete(prompt)
+redis.set(cache_key, response, ttl=3600)
+```
+- Exact match caching: hash of full prompt
+- Semantic caching: embedding similarity threshold
+- Can reduce costs by 70-90% for repetitive queries
+- Trade-off: freshness vs. speed
+
+**c) Prompt Prefix Caching**
+- Some providers cache common prompt prefixes (system prompts, RAG context)
+- Anthropic: prompt caching (50% cost reduction for cached prefixes)
+- Reduces both latency and cost for repeated context
+
+**d) Model Selection**
+- Use smaller/faster models when possible
+- Route simple queries to fast models, complex to capable models
+- Latency: Haiku < Sonnet < Opus; GPT-3.5 < GPT-4
+
+**e) Batch Processing**
+```python
+# Process multiple requests in one API call
+responses = llm_api.batch([prompt1, prompt2, prompt3])
+```
+- For offline/async workloads
+- Higher throughput, lower cost
+- Increased latency per request (acceptable for background jobs)
+
+**f) Precomputation**
+- Pre-generate embeddings for documents (not at query time)
+- Pre-compute common responses
+- Background jobs for predictable queries
 
 #### 2. Scalability
-- **Load Balancing**: Distribute requests across providers/regions
-- **Rate Limiting**: Manage API quota and costs
-- **Async Processing**: Handle long-running tasks
-- **Queue Management**: Buffer requests during high load
 
-#### 3. Reliability
-- **Fallback Strategies**: Use backup models/providers
-- **Retry Logic**: Handle transient failures
-- **Monitoring**: Track latency, errors, token usage
-- **Circuit Breakers**: Prevent cascade failures
-
-### Example: RAG System Architecture
-
+**Horizontal Scaling**:
 ```
-┌─────────────┐
-│   Client    │
-└──────┬──────┘
-       │
-       v
-┌─────────────────────────────────────────┐
-│         API Gateway / Load Balancer     │
-└─────────────────┬───────────────────────┘
-                  │
-                  v
-┌─────────────────────────────────────────┐
-│        Application Layer (FastAPI)      │
-│  - Request validation                   │
-│  - Authentication                       │
-│  - Rate limiting                        │
-└───────┬─────────────────────┬───────────┘
-        │                     │
-        v                     v
-┌──────────────┐      ┌─────────────────┐
-│ Vector DB    │      │  LLM Provider   │
-│ (Pinecone,   │      │  (OpenAI,       │
-│  Weaviate)   │      │   Anthropic)    │
-└──────────────┘      └─────────────────┘
-        │
-        v
-┌──────────────┐
-│ Document     │
-│ Store (S3)   │
-└──────────────┘
+Load Balancer
+    ├─→ App Server 1 → LLM API
+    ├─→ App Server 2 → LLM API
+    └─→ App Server N → LLM API
 ```
 
-### Data Flow
+**Key patterns**:
 
-1. **User Query** → API Gateway
-2. **Embedding Generation** → Query converted to vector
-3. **Vector Search** → Retrieve relevant documents
-4. **Context Assembly** → Combine query + retrieved docs
-5. **LLM Call** → Generate response
-6. **Response Streaming** → Stream back to user
-7. **Logging & Monitoring** → Track metrics
+**a) API Rate Limiting**
+```python
+from ratelimit import limits, sleep_and_retry
+
+@sleep_and_retry
+@limits(calls=100, period=60)  # 100 requests/minute
+def call_llm(prompt):
+    return llm_api.complete(prompt)
+```
+- Protect against quota exhaustion
+- Prevent abuse and cost overruns
+- Implement per-user and global limits
+
+**b) Queue-Based Architecture**
+```
+User Request → Queue (Redis/RabbitMQ) → Workers → LLM API
+                 ↓
+           Priority Queue
+```
+- Decouple request handling from processing
+- Handle traffic spikes gracefully
+- Implement priority queuing for important users
+- Enable async/background processing
+
+**c) Multi-Provider Strategy**
+```python
+def resilient_llm_call(prompt):
+    providers = [openai_client, anthropic_client, google_client]
+
+    for provider in providers:
+        try:
+            return provider.complete(prompt)
+        except RateLimitError:
+            continue  # Try next provider
+
+    raise AllProvidersFailedError()
+```
+- Avoid single provider dependency
+- Distribute load across providers
+- Failover during outages or rate limits
+
+**d) Autoscaling**
+- Scale app servers based on queue depth or CPU
+- For self-hosted models: auto-scale GPU instances
+- Consider cold start times (1-5 minutes for GPU instances)
+
+#### 3. Reliability & Fault Tolerance
+
+**a) Retry Logic with Exponential Backoff**
+```python
+from tenacity import retry, stop_after_attempt, wait_exponential
+
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=10)
+)
+def robust_llm_call(prompt):
+    return llm_api.complete(prompt)
+```
+- Handle transient API failures (503, 429)
+- Exponential backoff prevents thundering herd
+- Don't retry non-retryable errors (400, 401)
+
+**b) Circuit Breaker Pattern**
+```python
+class CircuitBreaker:
+    def __init__(self, failure_threshold=5, timeout=60):
+        self.failure_count = 0
+        self.state = "CLOSED"  # CLOSED, OPEN, HALF_OPEN
+
+    def call(self, func, *args):
+        if self.state == "OPEN":
+            raise CircuitBreakerOpenError()
+
+        try:
+            result = func(*args)
+            self.on_success()
+            return result
+        except Exception as e:
+            self.on_failure()
+            raise
+```
+- Prevent cascading failures
+- Fast fail when service is degraded
+- Automatic recovery attempts
+
+**c) Fallback Strategies**
+```python
+def get_response(query):
+    try:
+        return gpt4.complete(query)
+    except Exception:
+        try:
+            return claude.complete(query)
+        except Exception:
+            return fallback_response("Service unavailable")
+```
+- Multiple model fallbacks
+- Cached/static responses for critical paths
+- Degraded mode (simpler model, cached results)
+
+**d) Timeout Management**
+```python
+response = llm_api.complete(prompt, timeout=30)
+```
+- Set appropriate timeouts (10-60s depending on use case)
+- Avoid hanging requests consuming resources
+- Consider different timeouts for different request types
+
+#### 4. Monitoring & Observability
+
+**Key metrics to track**:
+
+**Performance metrics**:
+- First token latency (p50, p95, p99)
+- Total request latency
+- Throughput (requests/second)
+- Token generation rate (tokens/second)
+
+**Quality metrics**:
+- Error rate (by error type: 4xx, 5xx, timeout)
+- Cache hit rate
+- Success rate (task completed vs. failed)
+
+**Cost metrics**:
+- Total token usage (input + output)
+- Cost per request
+- Cost by user/endpoint
+- Cache savings
+
+**Business metrics**:
+- User satisfaction (thumbs up/down)
+- Task completion rate
+- Escalation to human rate
+
+**Implementation**:
+```python
+from prometheus_client import Counter, Histogram
+
+request_counter = Counter('llm_requests_total', 'Total LLM requests')
+latency_histogram = Histogram('llm_latency_seconds', 'LLM request latency')
+token_counter = Counter('llm_tokens_total', 'Total tokens used', ['type'])
+
+@latency_histogram.time()
+def monitored_llm_call(prompt):
+    request_counter.inc()
+    response = llm_api.complete(prompt)
+    token_counter.labels(type='input').inc(response.usage.input_tokens)
+    token_counter.labels(type='output').inc(response.usage.output_tokens)
+    return response
+```
+
+**Tools**:
+- **APM**: Datadog, New Relic, Prometheus + Grafana
+- **Logging**: ELK Stack (Elasticsearch, Logstash, Kibana), CloudWatch
+- **LLM-specific**: LangSmith, Helicone, LangFuse, Phoenix, Weights & Biases
+- **Distributed tracing**: Jaeger, Zipkin, OpenTelemetry
+
+#### 5. Cost Management
+
+**Strategies**:
+- Use semantic caching (70-90% cost reduction for repetitive queries)
+- Route to cheaper models when possible (GPT-3.5 vs. GPT-4, Haiku vs. Opus)
+- Optimize prompt length (remove unnecessary context)
+- Set max_tokens limits to prevent runaway costs
+- Use batch APIs for offline workloads (50% discount)
+- Monitor and alert on anomalous usage
+
+**Example cost-aware routing**:
+```python
+def cost_aware_routing(query, complexity):
+    if complexity == "simple":
+        return cheap_model.complete(query)  # $0.50/1M tokens
+    else:
+        return expensive_model.complete(query)  # $10/1M tokens
+```
+
+### Example: Production RAG System Architecture
+
+```
+                    ┌──────────────────────────────┐
+                    │     CDN (CloudFlare)         │
+                    │   - Static assets            │
+                    │   - DDoS protection          │
+                    └──────────────┬───────────────┘
+                                   │
+                    ┌──────────────▼───────────────┐
+                    │   Load Balancer (ALB/NGINX)  │
+                    │   - SSL termination          │
+                    │   - Health checks            │
+                    └──────────────┬───────────────┘
+                                   │
+                    ┌──────────────▼───────────────┐
+                    │   API Gateway (Kong)         │
+                    │   - Authentication (JWT)     │
+                    │   - Rate limiting            │
+                    │   - Request/response caching │
+                    └──────────────┬───────────────┘
+                                   │
+        ┌──────────────────────────┼─────────────────────────┐
+        │                          │                         │
+        ▼                          ▼                         ▼
+┌───────────────┐          ┌───────────────┐        ┌───────────────┐
+│ App Server 1  │          │ App Server 2  │  ...   │ App Server N  │
+│  (FastAPI)    │          │  (FastAPI)    │        │  (FastAPI)    │
+└───────┬───────┘          └───────┬───────┘        └───────┬───────┘
+        │                          │                         │
+        └──────────────────────────┼─────────────────────────┘
+                                   │
+        ┌──────────────────────────┼─────────────────────────┐
+        │                          │                         │
+        ▼                          ▼                         ▼
+┌──────────────┐        ┌──────────────────┐     ┌─────────────────┐
+│  Redis Cache │        │   Vector DB      │     │  LLM Providers  │
+│  - Semantic  │        │   (Pinecone)     │     │  - OpenAI       │
+│    cache     │        │  - Embeddings    │     │  - Anthropic    │
+│  - Rate      │        │  - Metadata      │     │  - Fallback     │
+│    limiting  │        └──────────────────┘     └─────────────────┘
+└──────────────┘                 │
+                                 ▼
+                        ┌──────────────────┐
+                        │  Document Store  │
+                        │  (S3/GCS)        │
+                        │  - Raw docs      │
+                        │  - Chunks        │
+                        └──────────────────┘
+
+                        ┌──────────────────┐
+                        │  Monitoring      │
+                        │  - Prometheus    │
+                        │  - Grafana       │
+                        │  - LangSmith     │
+                        └──────────────────┘
+```
+
+### Critical Data Flow (RAG Query)
+
+1. **Request arrives** → CDN → Load Balancer → API Gateway
+2. **Authentication & rate limiting** → API Gateway validates JWT, checks rate limits
+3. **Cache check** → Redis semantic cache lookup (embedding similarity)
+4. **If cache miss**:
+   - Generate query embedding → Embedding model
+   - Vector search → Retrieve top-K chunks from Pinecone
+   - Assemble prompt → Query + retrieved context + system prompt
+   - Check prefix cache → Reuse cached prompt prefix if available
+   - LLM call → Stream response from OpenAI/Anthropic
+   - Cache result → Store in Redis
+5. **Stream response** → Client (SSE/WebSocket)
+6. **Log metrics** → Prometheus (latency, tokens, cost)
+7. **Background**: Update analytics, feedback loop, retraining data
 
 ---
 
 ## Retrieval-Augmented Generation (RAG)
 
-### RAG Pipeline
+RAG enhances LLM responses by retrieving relevant information from external knowledge bases. It grounds responses in factual data, reduces hallucinations, and enables LLMs to answer questions about information not in their training data.
 
-#### 1. Indexing Phase
+### Why RAG?
+
+**Advantages over fine-tuning**:
+- ✅ **Updatable**: Add new documents without retraining
+- ✅ **Source attribution**: Can cite sources for answers
+- ✅ **Cost-effective**: No GPU training required
+- ✅ **Lower hallucination**: Grounds responses in retrieved facts
+- ✅ **Domain adaptation**: Works for specialized/proprietary data
+
+**When to use RAG**:
+- Q&A over documents (docs, wikis, manuals)
+- Customer support (product knowledge bases)
+- Research assistants (papers, reports)
+- Code search and understanding
+- Legal/medical document analysis
+
+### RAG Pipeline: Three Phases
+
+#### Phase 1: Indexing (Offline)
+
 ```
-Documents → Chunking → Embedding Generation →
-  → Vector Storage
+Documents → Preprocessing → Chunking → Embedding → Vector DB
 ```
 
-**Best Practices**:
-- **Chunk Size**: 256-512 tokens for most use cases
-- **Overlap**: 10-20% overlap between chunks
-- **Metadata**: Store source, timestamp, author, etc.
+**Step-by-step**:
 
-#### 2. Retrieval Phase
+1. **Document Collection**: Gather source documents (PDFs, markdown, HTML, code, etc.)
+
+2. **Preprocessing**:
+   ```python
+   # Clean and normalize text
+   text = remove_headers_footers(doc)
+   text = normalize_whitespace(text)
+   text = remove_special_chars(text)
+   ```
+
+3. **Chunking**: Split documents into manageable pieces
+
+   **Chunking strategies**:
+
+   | Strategy | Description | Best For |
+   |----------|-------------|----------|
+   | Fixed-size | Equal token chunks (e.g., 512 tokens) | General text |
+   | Sentence | Split at sentence boundaries | Preserving context |
+   | Paragraph | Split at paragraph breaks | Structured docs |
+   | Semantic | Split at topic boundaries (LLM-based) | Long documents |
+   | Recursive | Split hierarchically (page→section→paragraph) | Structured content |
+
+   **Best practices**:
+   - **Chunk size**: 256-512 tokens (typical), 128-256 (precise retrieval), 512-1024 (more context)
+   - **Overlap**: 10-20% overlap between chunks to avoid context loss at boundaries
+   - **Metadata**: Store source file, page number, section heading, timestamp, author
+   - **Chunk IDs**: Unique identifier for each chunk
+
+   ```python
+   from langchain.text_splitter import RecursiveCharacterTextSplitter
+
+   splitter = RecursiveCharacterTextSplitter(
+       chunk_size=512,
+       chunk_overlap=50,
+       separators=["\n\n", "\n", ". ", " ", ""]
+   )
+   chunks = splitter.split_text(document)
+   ```
+
+4. **Embedding Generation**: Convert chunks to dense vectors
+
+   **Embedding models**:
+   - **OpenAI ada-002**: 1536 dims, $0.10/1M tokens, strong performance
+   - **Cohere embed-v3**: 1024 dims, multilingual, compression options
+   - **Sentence-transformers**: Open-source, free, many variants (mpnet, MiniLM)
+   - **Voyage AI**: Specialized for RAG, state-of-the-art
+   - **BGE (BAAI)**: Open-source, strong performance
+
+   ```python
+   embeddings = embedding_model.encode(chunks)
+   # embeddings shape: (num_chunks, embedding_dim)
+   ```
+
+5. **Vector Storage**: Store embeddings in vector database
+
+   ```python
+   for i, (chunk, embedding) in enumerate(zip(chunks, embeddings)):
+       vector_db.upsert(
+           id=f"doc_{doc_id}_chunk_{i}",
+           vector=embedding,
+           metadata={
+               "text": chunk,
+               "source": doc_path,
+               "page": page_num,
+               "timestamp": datetime.now()
+           }
+       )
+   ```
+
+#### Phase 2: Retrieval (Online)
+
 ```
-User Query → Query Embedding → Vector Search →
-  → Top-K Similar Chunks → Reranking (optional)
+User Query → Embedding → Vector Search → Top-K Chunks → [Optional: Rerank] → Final Results
 ```
 
-**Strategies**:
-- **Semantic Search**: Cosine similarity in vector space
-- **Hybrid Search**: Combine semantic + keyword search
-- **Reranking**: Use cross-encoder for better relevance
+**Step-by-step**:
 
-#### 3. Generation Phase
+1. **Query Embedding**: Convert user query to same embedding space
+   ```python
+   query_embedding = embedding_model.encode(user_query)
+   ```
+
+2. **Vector Search**: Find semantically similar chunks
+
+   **Similarity metrics**:
+   - **Cosine similarity**: Most common, measures angle between vectors
+   - **Euclidean distance**: Measures absolute distance
+   - **Dot product**: Fast, works with normalized embeddings
+
+   ```python
+   results = vector_db.search(
+       query_vector=query_embedding,
+       top_k=10,  # Retrieve top 10 candidates
+       filter={"source": "product_docs"}  # Optional metadata filtering
+   )
+   ```
+
+3. **Retrieval Strategies**:
+
+   **a) Semantic Search** (default):
+   - Pure vector similarity
+   - Good for conceptual matches
+   - May miss exact keyword matches
+
+   **b) Hybrid Search** (recommended):
+   ```python
+   # Combine semantic (vector) + lexical (BM25/keyword)
+   semantic_results = vector_search(query, top_k=20)
+   keyword_results = bm25_search(query, top_k=20)
+   final_results = reciprocal_rank_fusion(semantic_results, keyword_results)
+   ```
+   - Best of both worlds
+   - Catches exact terms + semantic matches
+   - 10-20% better performance than pure semantic
+
+   **c) Metadata Filtering**:
+   ```python
+   results = vector_db.search(
+       query_vector=embedding,
+       filter={
+           "date": {"$gte": "2024-01-01"},
+           "department": "engineering",
+           "doc_type": "specification"
+       }
+   )
+   ```
+
+4. **Reranking** (optional but recommended):
+
+   After retrieving top-K candidates (e.g., 20), rerank to top-N (e.g., 5) using a cross-encoder model.
+
+   ```python
+   from sentence_transformers import CrossEncoder
+
+   reranker = CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2')
+
+   # Score each (query, chunk) pair
+   pairs = [(user_query, r.text) for r in results]
+   scores = reranker.predict(pairs)
+
+   # Sort by score and take top 5
+   reranked = sorted(zip(results, scores), key=lambda x: x[1], reverse=True)[:5]
+   ```
+
+   **Why rerank?**
+   - Cross-encoders are more accurate than bi-encoders (embedding models)
+   - Too slow to use on all chunks (quadratic complexity)
+   - Use bi-encoder to narrow down, cross-encoder to refine
+   - 15-30% improvement in relevance
+
+#### Phase 3: Generation (Online)
+
 ```
-Query + Retrieved Context → Prompt Construction →
-  → LLM Generation → Response
+Query + Retrieved Chunks → Prompt Assembly → LLM → Response
 ```
+
+**Step-by-step**:
+
+1. **Context Assembly**:
+   ```python
+   context = "\n\n---\n\n".join([
+       f"Source: {r.metadata['source']}\n{r.text}"
+       for r in top_results
+   ])
+   ```
+
+2. **Prompt Construction**:
+   ```python
+   prompt = f"""Use the following context to answer the question. If the answer
+is not in the context, say "I don't have enough information to answer that."
+
+Context:
+{context}
+
+Question: {user_query}
+
+Answer:"""
+   ```
+
+   **Best practices**:
+   - Instruct model to admit uncertainty if answer not in context
+   - Request citations/sources in response
+   - Limit context to fit within model's window (e.g., 8K tokens)
+   - Order chunks by relevance (most relevant first)
+
+3. **LLM Generation**:
+   ```python
+   response = llm_api.complete(
+       prompt=prompt,
+       temperature=0.3,  # Lower for factual tasks
+       max_tokens=500
+   )
+   ```
+
+4. **Citation Extraction** (optional):
+   ```python
+   # Ask LLM to cite sources
+   prompt = f"""Answer the question and cite sources [1], [2], etc.
+
+Context:
+[1] {chunk_1}
+[2] {chunk_2}
+
+Question: {user_query}"""
+   ```
 
 ### Advanced RAG Techniques
 
-1. **Hypothetical Document Embeddings (HyDE)**
-   - Generate hypothetical answer first
-   - Use it to retrieve better context
+#### 1. Hypothetical Document Embeddings (HyDE)
 
-2. **Multi-Query Retrieval**
-   - Generate multiple query variations
-   - Retrieve for each and combine results
+**Problem**: Query phrasing differs from document phrasing
+**Solution**: Generate a hypothetical answer, embed it, use to retrieve
 
-3. **Parent-Child Chunking**
-   - Index small chunks, retrieve larger context
+```python
+# 1. Generate hypothetical answer
+hypothetical = llm.complete(f"Answer this question: {query}")
 
-4. **Contextual Compression**
-   - Extract only relevant parts from retrieved docs
+# 2. Embed hypothetical answer (not original query)
+hyp_embedding = embedding_model.encode(hypothetical)
+
+# 3. Search using hypothetical embedding
+results = vector_db.search(hyp_embedding, top_k=5)
+```
+
+**When to use**: Questions that need domain-specific phrasing (medical, legal, technical)
+
+#### 2. Multi-Query Retrieval
+
+Generate multiple variations of the query to capture different phrasings.
+
+```python
+# Generate query variations
+variations = llm.complete(f"""Generate 3 variations of this question:
+{original_query}
+
+1.""").split("\n")
+
+# Retrieve for each variation
+all_results = []
+for variation in variations:
+    emb = embedding_model.encode(variation)
+    results = vector_db.search(emb, top_k=5)
+    all_results.extend(results)
+
+# Deduplicate and rerank
+final_results = deduplicate_and_rerank(all_results)
+```
+
+**Improvement**: 10-20% better recall
+
+#### 3. Parent-Child Chunking
+
+**Problem**: Small chunks lack context, large chunks reduce precision
+**Solution**: Index small chunks, retrieve parent context
+
+```python
+# Indexing: store small chunks, link to parent
+small_chunks = split_document(doc, chunk_size=128)
+large_chunks = split_document(doc, chunk_size=512)
+
+for i, small_chunk in enumerate(small_chunks):
+    parent_id = i // 4  # 4 small chunks per parent
+    vector_db.upsert(
+        vector=embed(small_chunk),
+        metadata={
+            "text": small_chunk,
+            "parent_id": parent_id,
+            "parent_text": large_chunks[parent_id]
+        }
+    )
+
+# Retrieval: search small, return parent
+small_results = vector_db.search(query_emb, top_k=5)
+parent_texts = [r.metadata["parent_text"] for r in small_results]
+```
+
+#### 4. Contextual Compression (Reranking + Extraction)
+
+After retrieval, extract only relevant sentences from chunks.
+
+```python
+# Use LLM to extract relevant parts
+compressed_context = llm.complete(f"""
+Extract only the sentences from this text that are relevant to: {query}
+
+Text: {retrieved_chunk}
+
+Relevant sentences:
+""")
+```
+
+**Benefit**: Reduces noise, fits more relevant info in context window
+
+#### 5. Query Routing
+
+Route different query types to different strategies.
+
+```python
+query_type = classify_query(user_query)
+
+if query_type == "factual":
+    return semantic_search(user_query)
+elif query_type == "aggregation":
+    return multi_doc_summary(user_query)
+elif query_type == "comparison":
+    return comparative_retrieval(user_query)
+```
 
 ### Vector Databases
 
-| Database | Strengths | Use Case |
-|----------|-----------|----------|
-| Pinecone | Fully managed, easy scaling | Production apps |
-| Weaviate | Open-source, flexible | Self-hosted |
-| Qdrant | Fast, Rust-based | High performance |
-| Chroma | Lightweight, embedded | Development |
-| FAISS | Library, not DB | Research, prototyping |
+| Database | Type | Strengths | Limitations | Best For |
+|----------|------|-----------|-------------|----------|
+| **Pinecone** | Managed | Fully managed, auto-scaling, high availability | Cost, vendor lock-in | Production apps, fast setup |
+| **Weaviate** | Open/Managed | Hybrid search, flexible schema, modules | Complexity | Self-hosted, advanced features |
+| **Qdrant** | Open/Managed | Fast (Rust), disk storage, rich filtering | Smaller ecosystem | High-performance, cost-sensitive |
+| **Chroma** | Open | Lightweight, embedded, easy setup | Not production-scale | Development, prototyping |
+| **Milvus** | Open | Scalable, GPU support, distributed | Operational overhead | Large-scale, GPU acceleration |
+| **FAISS** | Library | Extremely fast, research-proven | Not a database (in-memory only) | Research, benchmarking |
+| **pgvector** | Postgres ext | Integrated with Postgres, SQL queries | Limited scale, slower than purpose-built | Postgres users, small-medium scale |
+| **Elasticsearch** | Search engine | Mature, full-text + vector, ecosystem | Not optimized for vectors | Existing ES infrastructure |
+
+### RAG Evaluation
+
+**Retrieval metrics**:
+- **Recall@K**: % of relevant docs in top-K results
+- **Precision@K**: % of top-K results that are relevant
+- **MRR (Mean Reciprocal Rank)**: 1 / rank of first relevant result
+- **NDCG**: Accounts for relevance scores and ranking
+
+**End-to-end metrics**:
+- **Faithfulness**: Is the answer supported by retrieved context?
+- **Answer relevance**: Does the answer address the question?
+- **Context relevance**: Are retrieved chunks relevant to question?
+
+**Tools**: RAGAS (RAG Assessment), TruLens, LangSmith
 
 ---
 
@@ -783,12 +1854,6 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 ## License
 
 This project is licensed under the MIT License - see the LICENSE file for details.
-
----
-
-## Acknowledgments
-
-Inspired by the excellent [System Design Primer](https://github.com/donnemartin/system-design-primer) by Donnemartin.
 
 ---
 
