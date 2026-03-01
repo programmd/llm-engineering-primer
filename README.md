@@ -720,330 +720,333 @@ def route_request(user_input):
 
 ## System Design for LLM Applications
 
-Building production LLM applications requires careful consideration of latency, scalability, reliability, cost, and security. This section covers key architectural decisions and best practices.
+LLM applications don't behave like traditional web services, and designing them as if they do leads to systems that are brittle, expensive, and slow in production. A typical database query takes 5-50ms. An LLM call takes 1-30 seconds, costs a fraction of a cent per request, returns non-deterministic output, and relies on an external API you have no control over. These constraints shape every architectural decision.
 
-### Key Considerations
+The two most important properties to internalize are: **latency is long and bimodal** (you pay a fixed "time to first token" cost before streaming begins, regardless of how long the response is), and **cost scales with token count** (input + output tokens per request, multiplied by requests per day). Good system design for LLM applications is largely about managing these two properties.
 
-#### 1. Latency & Performance
+### Latency: Understanding the Shape of the Problem
 
-**Target latencies**:
-- **First token latency**: 200-500ms (time until first response token)
-- **Total response time**: 1-5 seconds for typical responses
-- **User perception threshold**: >1s feels slow, streaming helps
+LLM latency has two distinct components that require different solutions:
 
-**Optimization strategies**:
+- **Time to first token (TTFT)**: The delay from request submission to when the first token begins streaming. Dominated by prompt processing, network round-trips, and queue wait time at the provider. Typically 200ms–2s.
+- **Time to last token (generation time)**: The time to stream the full response after the first token arrives. Scales with output length — a 500-token response takes roughly 5x longer to stream than a 100-token one.
 
-**a) Response Streaming**
+The practical implication is that **streaming is not optional for user-facing applications**. Without streaming, users stare at a blank screen for several seconds before seeing anything. With streaming, the same total latency feels acceptable because text appears immediately and continues growing. Always implement Server-Sent Events (SSE) or WebSockets for real-time response delivery.
+
 ```python
-# Stream tokens as they're generated
-for chunk in llm_api.stream(prompt):
-    yield chunk.text  # Send immediately to client
+# Stream tokens as they're generated rather than waiting for the complete response
+async def stream_response(prompt: str):
+    async with llm_client.stream(prompt) as stream:
+        async for chunk in stream:
+            yield chunk.text  # flush each token to the client immediately
 ```
-- Improves perceived latency dramatically
-- Users see progress immediately
-- Critical for long responses (>100 tokens)
 
-**b) Prompt Caching (Semantic Caching)**
+Beyond streaming, the most effective latency reduction technique is **caching** — and there are three distinct layers where caching applies.
+
+#### Caching Layers
+
+**Layer 1: Exact response caching**
+
+The simplest form. Hash the full prompt and cache the response. Works well for FAQ-style systems where users ask the same questions repeatedly.
+
 ```python
-# Cache frequently asked queries
-cache_key = embed_and_hash(user_query)
-if cached_response := redis.get(cache_key):
-    return cached_response
+import hashlib
 
-response = llm_api.complete(prompt)
-redis.set(cache_key, response, ttl=3600)
+def get_response(prompt: str) -> str:
+    cache_key = hashlib.sha256(prompt.encode()).hexdigest()
+    if cached := redis.get(cache_key):
+        return cached.decode()
+
+    response = llm_client.complete(prompt)
+    redis.setex(cache_key, ttl=3600, value=response)
+    return response
 ```
-- Exact match caching: hash of full prompt
-- Semantic caching: embedding similarity threshold
-- Can reduce costs by 70-90% for repetitive queries
-- Trade-off: freshness vs. speed
 
-**c) Prompt Prefix Caching**
-- Some providers cache common prompt prefixes (system prompts, RAG context)
-- Anthropic: prompt caching (50% cost reduction for cached prefixes)
-- Reduces both latency and cost for repeated context
+**Layer 2: Semantic caching**
 
-**d) Model Selection**
-- Use smaller/faster models when possible
-- Route simple queries to fast models, complex to capable models
-- Latency: Haiku < Sonnet < Opus; GPT-3.5 < GPT-4
+Instead of requiring an exact prompt match, embed the user query and search for a cached response with high semantic similarity. Two users asking "How do I reset my password?" and "I forgot my password, what do I do?" should get the same cached answer.
 
-**e) Batch Processing**
 ```python
-# Process multiple requests in one API call
-responses = llm_api.batch([prompt1, prompt2, prompt3])
-```
-- For offline/async workloads
-- Higher throughput, lower cost
-- Increased latency per request (acceptable for background jobs)
+def get_semantic_response(user_query: str, similarity_threshold: float = 0.95) -> str | None:
+    query_embedding = embedding_model.encode(user_query)
 
-**f) Precomputation**
-- Pre-generate embeddings for documents (not at query time)
-- Pre-compute common responses
-- Background jobs for predictable queries
+    # Search cache for a semantically similar query
+    cached = cache_vector_db.search(query_embedding, top_k=1)
+    if cached and cached[0].score >= similarity_threshold:
+        return cached[0].metadata["response"]
 
-#### 2. Scalability
+    response = llm_client.complete(build_prompt(user_query))
 
-**Horizontal Scaling**:
-```
-Load Balancer
-    ├─→ App Server 1 → LLM API
-    ├─→ App Server 2 → LLM API
-    └─→ App Server N → LLM API
+    # Store the new query+response in the cache
+    cache_vector_db.upsert(vector=query_embedding, metadata={"response": response})
+    return response
 ```
 
-**Key patterns**:
+The threshold matters. Too low (0.8) and you'll serve cached responses for queries that needed a fresh answer. Too high (0.99) and you miss obvious cache opportunities. 0.93–0.96 is a reasonable starting point, but calibrate against your actual query distribution.
 
-**a) API Rate Limiting**
+**Layer 3: Provider-level prefix caching (KV cache)**
+
+When the same prompt prefix (system prompt, RAG context, document) is reused across multiple requests, providers like Anthropic and OpenAI can cache the KV activations of that prefix and skip reprocessing it. This reduces both latency and cost for the cached prefix — Anthropic charges 10% of the standard input token price for cache hits.
+
+Structure your prompts to maximize prefix reuse: put the static content (system prompt, large document context) at the beginning, and the variable content (user query) at the end. Anthropic requires explicitly marking cache breakpoints:
+
 ```python
-from ratelimit import limits, sleep_and_retry
-
-@sleep_and_retry
-@limits(calls=100, period=60)  # 100 requests/minute
-def call_llm(prompt):
-    return llm_api.complete(prompt)
+response = anthropic_client.messages.create(
+    model="claude-opus-4-6",
+    system=[
+        {
+            "type": "text",
+            "text": LARGE_STATIC_SYSTEM_PROMPT,
+            "cache_control": {"type": "ephemeral"}  # cache this prefix
+        }
+    ],
+    messages=[{"role": "user", "content": user_query}]
+)
 ```
-- Protect against quota exhaustion
-- Prevent abuse and cost overruns
-- Implement per-user and global limits
 
-**b) Queue-Based Architecture**
-```
-User Request → Queue (Redis/RabbitMQ) → Workers → LLM API
-                 ↓
-           Priority Queue
-```
-- Decouple request handling from processing
-- Handle traffic spikes gracefully
-- Implement priority queuing for important users
-- Enable async/background processing
+### Scalability: The Token Rate Limit Problem
 
-**c) Multi-Provider Strategy**
+The fundamental scalability constraint for LLM applications isn't CPU or memory — it's **token rate limits**. Providers impose limits in tokens per minute (TPM) and requests per minute (RPM). At scale, most applications will hit these limits before they run out of compute capacity.
+
+The naive approach (synchronous API calls from the application server) falls apart under load: burst traffic causes rate limit errors, which cause retries, which compound the problem. The solution is to **decouple request acceptance from LLM execution** using a queue.
+
+```
+User HTTP Request
+      │
+      ▼
+API Gateway (accepts immediately, returns job_id)
+      │
+      ▼
+Task Queue (Redis/SQS/RabbitMQ)
+      │
+      ▼
+Worker Pool (pulls jobs at controlled rate)
+      │
+      ▼
+LLM API (receives steady, throttled traffic)
+      │
+      ▼
+Result Storage → Client polls or receives via WebSocket
+```
+
+This architecture has several benefits beyond rate limiting:
+
+- **Traffic spike absorption**: Queue depth grows during spikes rather than dropping requests
+- **Priority queuing**: Premium users' requests can be dequeued before free tier users'
+- **Retry isolation**: A failed LLM call retries within the worker, not at the HTTP layer
+- **Cost visibility**: Queue depth is an excellent leading indicator of cost spikes
+
+**Multi-provider failover** is the complementary strategy for rate limit resilience. When one provider's quota is exhausted, route to another. This requires that your prompts are provider-agnostic (avoid provider-specific features in the critical path) and that you maintain separate API clients with independent rate limit tracking.
+
 ```python
-def resilient_llm_call(prompt):
-    providers = [openai_client, anthropic_client, google_client]
-
+def call_with_failover(prompt: str, providers: list) -> str:
     for provider in providers:
         try:
             return provider.complete(prompt)
         except RateLimitError:
-            continue  # Try next provider
-
-    raise AllProvidersFailedError()
+            log.warning(f"{provider.name} rate limited, trying next")
+            continue
+        except ProviderError as e:
+            log.error(f"{provider.name} error: {e}, trying next")
+            continue
+    raise AllProvidersExhaustedError("No providers available")
 ```
-- Avoid single provider dependency
-- Distribute load across providers
-- Failover during outages or rate limits
 
-**d) Autoscaling**
-- Scale app servers based on queue depth or CPU
-- For self-hosted models: auto-scale GPU instances
-- Consider cold start times (1-5 minutes for GPU instances)
+Note that failover across providers is not the same as load balancing — you don't want to distribute load evenly across providers by default, since each provider has different pricing, latency, and quality characteristics. Failover means "use provider B when provider A is unavailable," not "split traffic 50/50."
 
-#### 3. Reliability & Fault Tolerance
+### Reliability: Failing Gracefully with Non-Deterministic APIs
 
-**a) Retry Logic with Exponential Backoff**
+LLM APIs fail in ways that are qualitatively different from databases or microservices. Common failure modes include:
+
+- **429 (rate limit)**: Too many requests; back off and retry
+- **503 (overloaded)**: Provider-side capacity issues; retry with backoff
+- **400 (invalid request)**: Bad input — prompt too long, unsupported parameters; do not retry
+- **Content filter rejection**: Model refused to answer; may need fallback logic
+- **Timeout**: Request exceeded the client timeout; ambiguous — the provider may have completed the request
+- **Partial streaming failure**: Connection drops mid-response; the user received incomplete output
+
+Retries need to distinguish between transient errors (429, 503) and permanent errors (400, 401). Retrying a 400 wastes quota and adds latency. Exponential backoff with jitter prevents thundering herd — if all workers retry simultaneously after a rate limit, they'll hit the rate limit again immediately.
+
 ```python
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
+
+def is_retryable(exc: Exception) -> bool:
+    if isinstance(exc, RateLimitError):
+        return True
+    if isinstance(exc, APIStatusError) and exc.status_code in (503, 529):
+        return True
+    return False
 
 @retry(
+    retry=retry_if_exception(is_retryable),
     stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=1, max=10)
+    wait=wait_exponential(multiplier=1, min=2, max=30),
 )
-def robust_llm_call(prompt):
-    return llm_api.complete(prompt)
+def robust_llm_call(prompt: str) -> str:
+    return llm_client.complete(prompt)
 ```
-- Handle transient API failures (503, 429)
-- Exponential backoff prevents thundering herd
-- Don't retry non-retryable errors (400, 401)
 
-**b) Circuit Breaker Pattern**
+For sustained provider degradation, a **circuit breaker** prevents your application from continuously hammering a failing API. When the error rate crosses a threshold, the circuit opens and immediately rejects requests (returning a fallback response) rather than waiting for timeouts. After a cooldown period, it allows a test request through; if it succeeds, the circuit closes again.
+
 ```python
 class CircuitBreaker:
-    def __init__(self, failure_threshold=5, timeout=60):
-        self.failure_count = 0
-        self.state = "CLOSED"  # CLOSED, OPEN, HALF_OPEN
+    CLOSED, OPEN, HALF_OPEN = "CLOSED", "OPEN", "HALF_OPEN"
 
-    def call(self, func, *args):
-        if self.state == "OPEN":
-            raise CircuitBreakerOpenError()
+    def __init__(self, failure_threshold: int = 5, recovery_timeout: int = 60):
+        self.failures = 0
+        self.failure_threshold = failure_threshold
+        self.recovery_timeout = recovery_timeout
+        self.opened_at: float | None = None
+        self.state = self.CLOSED
+
+    def call(self, func, *args, **kwargs):
+        if self.state == self.OPEN:
+            if time.time() - self.opened_at > self.recovery_timeout:
+                self.state = self.HALF_OPEN  # allow one test request through
+            else:
+                raise CircuitOpenError("Circuit breaker is open")
 
         try:
-            result = func(*args)
-            self.on_success()
+            result = func(*args, **kwargs)
+            self._on_success()
             return result
-        except Exception as e:
-            self.on_failure()
-            raise
-```
-- Prevent cascading failures
-- Fast fail when service is degraded
-- Automatic recovery attempts
-
-**c) Fallback Strategies**
-```python
-def get_response(query):
-    try:
-        return gpt4.complete(query)
-    except Exception:
-        try:
-            return claude.complete(query)
         except Exception:
-            return fallback_response("Service unavailable")
-```
-- Multiple model fallbacks
-- Cached/static responses for critical paths
-- Degraded mode (simpler model, cached results)
+            self._on_failure()
+            raise
 
-**d) Timeout Management**
+    def _on_success(self):
+        self.failures = 0
+        self.state = self.CLOSED
+
+    def _on_failure(self):
+        self.failures += 1
+        if self.failures >= self.failure_threshold:
+            self.state = self.OPEN
+            self.opened_at = time.time()
+```
+
+When the primary provider is unavailable, you need to decide what to serve. Options in order of preference: serve from semantic cache (even if the TTL is expired), fall back to a secondary provider, serve a degraded response (shorter, simpler), or return an error. The right choice depends on your application's tolerance for stale or lower-quality responses.
+
+### Observability: What to Measure
+
+Standard APM tools (CPU, memory, request rate, p99 latency) capture your application's behavior but miss what's happening inside the LLM interaction. In production you need:
+
+**Request-level tracing**:
+- TTFT and total latency, broken down by model and endpoint
+- Input token count, output token count, and cost per request
+- Prompt template used (to correlate prompts with quality degradation)
+- Whether the response was served from cache
+
+**Quality signals**:
+- User feedback (thumbs up/down, corrections, regeneration requests)
+- Downstream task success rate (did the agent complete the task, did the SQL execute, etc.)
+- Refusal rate (how often the model declined to respond)
+
+**Cost signals**:
+- Token spend per user, per endpoint, per day — with alerts for anomalous spikes
+- Cache hit rate — a drop here means more spend and more latency
+- Output token distribution — runaway verbosity inflates costs
+
 ```python
-response = llm_api.complete(prompt, timeout=30)
-```
-- Set appropriate timeouts (10-60s depending on use case)
-- Avoid hanging requests consuming resources
-- Consider different timeouts for different request types
+from prometheus_client import Counter, Histogram, Gauge
+import time
 
-#### 4. Monitoring & Observability
+llm_requests = Counter('llm_requests_total', 'Total LLM requests', ['model', 'endpoint', 'cached'])
+llm_latency = Histogram('llm_latency_seconds', 'LLM request latency', ['model', 'phase'],
+                        buckets=[0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0])
+token_usage = Counter('llm_tokens_total', 'Total tokens consumed', ['model', 'direction'])
 
-**Key metrics to track**:
+def instrumented_llm_call(prompt: str, model: str, endpoint: str) -> str:
+    start = time.time()
+    first_token_time = None
+    chunks = []
 
-**Performance metrics**:
-- First token latency (p50, p95, p99)
-- Total request latency
-- Throughput (requests/second)
-- Token generation rate (tokens/second)
+    for chunk in llm_client.stream(prompt, model=model):
+        if first_token_time is None:
+            first_token_time = time.time()
+            llm_latency.labels(model=model, phase='ttft').observe(first_token_time - start)
+        chunks.append(chunk.text)
 
-**Quality metrics**:
-- Error rate (by error type: 4xx, 5xx, timeout)
-- Cache hit rate
-- Success rate (task completed vs. failed)
+    llm_latency.labels(model=model, phase='total').observe(time.time() - start)
+    llm_requests.labels(model=model, endpoint=endpoint, cached='false').inc()
 
-**Cost metrics**:
-- Total token usage (input + output)
-- Cost per request
-- Cost by user/endpoint
-- Cache savings
+    response = llm_client.last_response
+    token_usage.labels(model=model, direction='input').inc(response.usage.input_tokens)
+    token_usage.labels(model=model, direction='output').inc(response.usage.output_tokens)
 
-**Business metrics**:
-- User satisfaction (thumbs up/down)
-- Task completion rate
-- Escalation to human rate
-
-**Implementation**:
-```python
-from prometheus_client import Counter, Histogram
-
-request_counter = Counter('llm_requests_total', 'Total LLM requests')
-latency_histogram = Histogram('llm_latency_seconds', 'LLM request latency')
-token_counter = Counter('llm_tokens_total', 'Total tokens used', ['type'])
-
-@latency_histogram.time()
-def monitored_llm_call(prompt):
-    request_counter.inc()
-    response = llm_api.complete(prompt)
-    token_counter.labels(type='input').inc(response.usage.input_tokens)
-    token_counter.labels(type='output').inc(response.usage.output_tokens)
-    return response
+    return "".join(chunks)
 ```
 
-**Tools**:
-- **APM**: Datadog, New Relic, Prometheus + Grafana
-- **Logging**: ELK Stack (Elasticsearch, Logstash, Kibana), CloudWatch
-- **LLM-specific**: LangSmith, Helicone, LangFuse, Phoenix, Weights & Biases
-- **Distributed tracing**: Jaeger, Zipkin, OpenTelemetry
+For LLM-specific observability, tools like LangSmith, LangFuse, and Helicone record the full prompt and response alongside token counts and latency, making it possible to debug quality issues after the fact. This is particularly valuable when something goes wrong in production and you need to reproduce the exact prompt that caused the failure.
 
-#### 5. Cost Management
+### Production Architecture: A Reference Design
 
-**Strategies**:
-- Use semantic caching (70-90% cost reduction for repetitive queries)
-- Route to cheaper models when possible (GPT-3.5 vs. GPT-4, Haiku vs. Opus)
-- Optimize prompt length (remove unnecessary context)
-- Set max_tokens limits to prevent runaway costs
-- Use batch APIs for offline workloads (50% discount)
-- Monitor and alert on anomalous usage
-
-**Example cost-aware routing**:
-```python
-def cost_aware_routing(query, complexity):
-    if complexity == "simple":
-        return cheap_model.complete(query)  # $0.50/1M tokens
-    else:
-        return expensive_model.complete(query)  # $10/1M tokens
-```
-
-### Example: Production RAG System Architecture
+The following architecture handles the constraints above for a RAG application at production scale. Each component addresses a specific failure mode.
 
 ```
-                    ┌──────────────────────────────┐
-                    │     CDN (CloudFlare)         │
-                    │   - Static assets            │
-                    │   - DDoS protection          │
-                    └──────────────┬───────────────┘
-                                   │
-                    ┌──────────────▼───────────────┐
-                    │   Load Balancer (ALB/NGINX)  │
-                    │   - SSL termination          │
-                    │   - Health checks            │
-                    └──────────────┬───────────────┘
-                                   │
-                    ┌──────────────▼───────────────┐
-                    │   API Gateway (Kong)         │
-                    │   - Authentication (JWT)     │
-                    │   - Rate limiting            │
-                    │   - Request/response caching │
-                    └──────────────┬───────────────┘
-                                   │
-        ┌──────────────────────────┼─────────────────────────┐
-        │                          │                         │
-        ▼                          ▼                         ▼
-┌───────────────┐          ┌───────────────┐        ┌───────────────┐
-│ App Server 1  │          │ App Server 2  │  ...   │ App Server N  │
-│  (FastAPI)    │          │  (FastAPI)    │        │  (FastAPI)    │
-└───────┬───────┘          └───────┬───────┘        └───────┬───────┘
-        │                          │                         │
-        └──────────────────────────┼─────────────────────────┘
-                                   │
-        ┌──────────────────────────┼─────────────────────────┐
-        │                          │                         │
-        ▼                          ▼                         ▼
-┌──────────────┐        ┌──────────────────┐     ┌─────────────────┐
-│  Redis Cache │        │   Vector DB      │     │  LLM Providers  │
-│  - Semantic  │        │   (Pinecone)     │     │  - OpenAI       │
-│    cache     │        │  - Embeddings    │     │  - Anthropic    │
-│  - Rate      │        │  - Metadata      │     │  - Fallback     │
-│    limiting  │        └──────────────────┘     └─────────────────┘
-└──────────────┘                 │
-                                 ▼
-                        ┌──────────────────┐
-                        │  Document Store  │
-                        │  (S3/GCS)        │
-                        │  - Raw docs      │
-                        │  - Chunks        │
-                        └──────────────────┘
-
-                        ┌──────────────────┐
-                        │  Monitoring      │
-                        │  - Prometheus    │
-                        │  - Grafana       │
-                        │  - LangSmith     │
-                        └──────────────────┘
+                       ┌──────────────────────┐
+                       │    API Gateway        │
+                       │  • JWT authentication │
+                       │  • per-user rate limit│
+                       │  • request logging    │
+                       └──────────┬───────────┘
+                                  │
+              ┌───────────────────┼──────────────────────┐
+              │                   │                      │
+              ▼                   ▼                      ▼
+     ┌────────────────┐  ┌────────────────┐   ┌─────────────────┐
+     │  App Server 1  │  │  App Server 2  │   │  App Server N   │
+     │  (FastAPI)     │  │  (FastAPI)     │   │  (FastAPI)      │
+     └───────┬────────┘  └───────┬────────┘   └────────┬────────┘
+             │                   │                     │
+             └───────────────────┼─────────────────────┘
+                                 │
+              ┌──────────────────┼──────────────────────┐
+              │                  │                      │
+              ▼                  ▼                      ▼
+    ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
+    │   Semantic Cache │ │   Task Queue     │ │   Vector DB      │
+    │   (Redis)        │ │   (Redis/SQS)    │ │   (Qdrant)       │
+    │  • response cache│ │  • job buffering │ │  • doc embeddings│
+    │  • rate limiting │ │  • priority tiers│ │  • metadata index│
+    └──────────────────┘ └────────┬─────────┘ └──────────────────┘
+                                  │
+                    ┌─────────────┼─────────────┐
+                    │             │             │
+                    ▼             ▼             ▼
+             ┌──────────┐  ┌──────────┐  ┌──────────┐
+             │ Worker 1 │  │ Worker 2 │  │ Worker N │
+             └────┬─────┘  └────┬─────┘  └────┬─────┘
+                  └─────────────┼──────────────┘
+                                │
+                  ┌─────────────┼─────────────┐
+                  │             │             │
+                  ▼             ▼             ▼
+          ┌────────────┐ ┌────────────┐ ┌──────────────┐
+          │  Anthropic │ │   OpenAI   │ │  Fallback    │
+          │  (primary) │ │  (failover)│ │  (degraded)  │
+          └────────────┘ └────────────┘ └──────────────┘
+                                │
+                  ┌─────────────▼────────────┐
+                  │   Observability          │
+                  │  • Prometheus + Grafana  │
+                  │  • LangFuse (traces)     │
+                  │  • PagerDuty (alerts)    │
+                  └──────────────────────────┘
 ```
 
-### Critical Data Flow (RAG Query)
+**Request flow for a cache miss**:
 
-1. **Request arrives** → CDN → Load Balancer → API Gateway
-2. **Authentication & rate limiting** → API Gateway validates JWT, checks rate limits
-3. **Cache check** → Redis semantic cache lookup (embedding similarity)
-4. **If cache miss**:
-   - Generate query embedding → Embedding model
-   - Vector search → Retrieve top-K chunks from Pinecone
-   - Assemble prompt → Query + retrieved context + system prompt
-   - Check prefix cache → Reuse cached prompt prefix if available
-   - LLM call → Stream response from OpenAI/Anthropic
-   - Cache result → Store in Redis
-5. **Stream response** → Client (SSE/WebSocket)
-6. **Log metrics** → Prometheus (latency, tokens, cost)
-7. **Background**: Update analytics, feedback loop, retraining data
+1. API Gateway authenticates the JWT, checks per-user rate limits, logs the raw request
+2. App server checks the semantic cache — if hit, stream the cached response immediately
+3. On cache miss, embed the query, submit a job to the task queue, return a `job_id` to the client
+4. Client opens a WebSocket connection and waits for the result
+5. A worker dequeues the job, performs vector search, assembles the prompt with retrieved context
+6. Worker calls the primary LLM provider with streaming enabled; on rate limit or error, retries with backoff or fails over to the secondary provider
+7. Response is streamed back through the WebSocket and simultaneously written to the semantic cache
+8. Metrics (latency, tokens, cost) are emitted to Prometheus; the full trace is sent to LangFuse
+
+The queue is what makes this architecture work at scale. Without it, traffic spikes cascade directly into rate limit errors at the LLM API. With the queue, the application absorbs bursts and the worker pool drains at a steady, controlled rate.
 
 ---
 
